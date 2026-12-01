@@ -8,11 +8,11 @@ import (
 )
 
 func TestIsInvalidRevision(t *testing.T) {
-	if !IsInvalidRevision(invalidRevisionError) {
+	if !IsInvalidRevision(errInvalidRevision) {
 		t.Fatal("error check returns unexpected result")
 	}
 
-	wrapped := fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", invalidRevisionError))
+	wrapped := fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", errInvalidRevision))
 	if !IsInvalidRevision(wrapped) {
 		t.Fatal("error check failed for wrapped error")
 	}

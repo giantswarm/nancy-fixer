@@ -167,7 +167,7 @@ func LogRemovedIgnores(logger *pterm.Logger, removed []string) {
 
 	switch logger.Formatter {
 	case pterm.LogFormatterColorful:
-		pterm.Info.Println("Removed ignore entries that no scanned vulnerability matched:")
+		pterm.Info.Println("Removed expired or explicitly pruned ignore entries:")
 		for _, line := range removed {
 			pterm.Println("  " + line)
 		}

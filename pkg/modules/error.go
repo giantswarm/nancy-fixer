@@ -2,32 +2,32 @@ package modules
 
 import "errors"
 
-var invalidSemVerError = errors.New("invalidSemVerError")
+var errInvalidSemVer = errors.New("invalidSemVerError")
 
 func IsInvalidSemVerError(err error) bool {
-	return errors.Is(err, invalidSemVerError)
+	return errors.Is(err, errInvalidSemVer)
 }
 
-var invalidDependencyLineError = errors.New("invalidDependencyLineError")
+var errInvalidDependencyLine = errors.New("invalidDependencyLineError")
 
 func IsInvalidDependencyLineError(err error) bool {
-	return errors.Is(err, invalidDependencyLineError)
+	return errors.Is(err, errInvalidDependencyLine)
 }
 
-var invalidModuleListError = errors.New("invalidModuleListError")
+var errInvalidModuleList = errors.New("invalidModuleListError")
 
 func IsInvalidModuleListError(err error) bool {
-	return errors.Is(err, invalidModuleListError)
+	return errors.Is(err, errInvalidModuleList)
 }
 
-var noVersionsFoundError = errors.New("noVersionsFoundError")
+var errNoVersionsFound = errors.New("noVersionsFoundError")
 
 func IsNoVersionsFoundError(err error) bool {
-	return errors.Is(err, noVersionsFoundError)
+	return errors.Is(err, errNoVersionsFound)
 }
 
-var goModTidyError = errors.New("goModTidyError")
+var errGoModTidy = errors.New("goModTidyError")
 
 func IsGoModTidyError(err error) bool {
-	return errors.Is(err, goModTidyError)
+	return errors.Is(err, errGoModTidy)
 }

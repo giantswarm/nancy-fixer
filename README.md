@@ -29,9 +29,7 @@ CVE-2022-29153 until=2026-10-17 # github.com/foo/bar@v1.2.3 since=2026-03-04
 
 A later run keeps `since=` and moves `until=` forward.
 
-At the end of each run, `nancy-fixer` removes the `.nancy-ignore` entries the final scan did not match: expired entries, entries without `until=`, and entries for a vulnerability no scanned package has any more. Comment and blank lines are kept, and `.nancy-ignore.generated` is never changed. A scan that audited no package leaves the file as it is.
-
-Packages are listed with `CGO_ENABLED=0 go list -json -deps ./...`, the selection of the CI scan, so an entry CI still needs is matched here too.
+See [ignore cleanup](docs/ignore-cleanup.md) for automatic expiry cleanup and optional pruning of unused entries.
 
 To list the entries that have been renewed for longer than 90 days use:
 ```

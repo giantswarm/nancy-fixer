@@ -20,11 +20,11 @@ const (
 	sincePrefix = "since="
 )
 
-// IgnorePolicy decides whether a renewed entry is reported as overdue. It is
-// disabled by default and never changes the outcome of a run.
+// IgnorePolicy controls ignore cleanup and overdue reporting.
 type IgnorePolicy struct {
 	ReportOverdue bool
 	MaxAgeDays    int
+	PruneUnused   bool
 }
 
 // OverdueIgnore is a renewed entry that has been ignored for longer than the
@@ -92,7 +92,7 @@ func updateNancyIgnoreLines(
 
 		entry, ok := parseIgnoreEntry(line)
 		if !ok {
-			// Remove lines that don't have an expiration date
+			newLines = append(newLines, line)
 			continue
 		}
 
@@ -125,13 +125,10 @@ func updateNancyIgnoreLines(
 	return newLines, overdue
 }
 
-// PruneIgnores removes the entries of the ignore file at path that the scan
-// did not match: expired entries, entries without an expiration date and
-// entries whose vulnerability no scanned package has any more. Comment and
-// blank lines are kept. A scan that audited no package matches nothing and
-// leaves the file unchanged, as does a missing file. It returns the removed
-// lines.
-func PruneIgnores(path string, scan ScanResult) ([]string, error) {
+// PruneIgnores removes expired entries. Removing unmatched entries requires
+// an explicit policy and at least one active entry matched in a complete scan.
+// A scan that audited no package leaves the file unchanged.
+func PruneIgnores(path string, scan ScanResult, policy IgnorePolicy) ([]string, error) {
 	if scan.Audited == 0 {
 		return nil, nil
 	}
@@ -141,7 +138,18 @@ func PruneIgnores(path string, scan ScanResult) ([]string, error) {
 		return nil, err
 	}
 
-	kept, removed := pruneIgnoreLines(lines, scan.Matched)
+	pruneUnused := policy.PruneUnused && scan.Complete
+	if pruneUnused {
+		pruneUnused = false
+		for _, line := range lines {
+			entry, ok := parseIgnoreEntry(line)
+			if ok && !isExpired(entry.until) && scan.Matched[entry.cve] {
+				pruneUnused = true
+				break
+			}
+		}
+	}
+	kept, removed := pruneIgnoreLines(lines, scan.Matched, pruneUnused)
 	if len(removed) == 0 {
 		return nil, nil
 	}
@@ -153,7 +161,7 @@ func PruneIgnores(path string, scan ScanResult) ([]string, error) {
 	return removed, nil
 }
 
-func pruneIgnoreLines(lines []string, matched map[string]bool) (kept []string, removed []string) {
+func pruneIgnoreLines(lines []string, matched map[string]bool, pruneUnused bool) (kept []string, removed []string) {
 	kept = []string{}
 	for _, line := range lines {
 		if isComment(line) {
@@ -162,7 +170,7 @@ func pruneIgnoreLines(lines []string, matched map[string]bool) (kept []string, r
 		}
 
 		entry, ok := parseIgnoreEntry(line)
-		if !ok || isExpired(entry.until) || !matched[entry.cve] {
+		if ok && (isExpired(entry.until) || (pruneUnused && !matched[entry.cve])) {
 			removed = append(removed, line)
 			continue
 		}
@@ -189,11 +197,11 @@ func readIgnoreLines(path string) ([]string, error) {
 		return nil, fmt.Errorf("read nancy ignore file: %w", err)
 	}
 
-	content := strings.TrimSuffix(string(file), "\n")
-	if content == "" {
+	if len(file) == 0 {
 		return []string{}, nil
 	}
 
+	content := strings.TrimSuffix(string(file), "\n")
 	return strings.Split(content, "\n"), nil
 }
 
@@ -237,19 +245,27 @@ func checkOverdue(entry ignoreEntry, p VulnerablePackage, policy IgnorePolicy) (
 	}, true
 }
 
-// parseIgnoreEntry reports ok only for a line whose second field is the
-// expiration date. An entry carries since= when it has already been renewed.
+// parseIgnoreEntry follows Nancy's comment and until= parsing. since= is
+// metadata in the comment and does not affect the exclusion.
 func parseIgnoreEntry(line string) (ignoreEntry, bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 2 || !strings.HasPrefix(fields[1], untilPrefix) {
+	content, comment, _ := strings.Cut(line, "#")
+	identifier, until, hasUntil := strings.Cut(content, untilPrefix)
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
 		return ignoreEntry{}, false
+	}
+	until = strings.TrimSpace(until)
+	if hasUntil {
+		if _, err := time.Parse(dateLayout, until); err != nil {
+			return ignoreEntry{}, false
+		}
 	}
 
 	entry := ignoreEntry{
-		cve:   fields[0],
-		until: strings.TrimPrefix(fields[1], untilPrefix),
+		cve:   identifier,
+		until: until,
 	}
-	for _, field := range fields[2:] {
+	for field := range strings.FieldsSeq(comment) {
 		if strings.HasPrefix(field, sincePrefix) {
 			entry.since = strings.TrimPrefix(field, sincePrefix)
 			break
@@ -277,16 +293,9 @@ func generateNancyIgnoreEntry(v Vulnerability, p VulnerablePackage, since string
 }
 
 func isExpired(date string) bool {
-	today := time.Now()
-	expiryDate, error := time.Parse(dateLayout, date)
-
-	if error != nil {
-		return true
-	}
-
-	if today.After(expiryDate) {
-		return true
-	} else {
+	if date == "" {
 		return false
 	}
+	expiryDate, err := time.Parse(dateLayout, date)
+	return err == nil && !expiryDate.After(time.Now())
 }

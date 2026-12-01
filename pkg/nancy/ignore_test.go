@@ -12,6 +12,15 @@ import (
 	"github.com/giantswarm/nancy-fixer/pkg/modules"
 )
 
+const (
+	testCVE          = "CVE-2022-29153"
+	firstIgnoreDate  = "2026-03-04"
+	legacyExpiryDate = "2026-10-17"
+	permanentIgnore  = "CVE-2022-29153 # not applicable, we do not use this code path"
+	invalidIgnore    = "CVE-2022-29153 until=not-a-date"
+	compactIgnore    = "CVE-2022-29153until=2099-12-01# accepted by nancy"
+)
+
 func testPackage(t *testing.T) VulnerablePackage {
 	t.Helper()
 
@@ -44,23 +53,23 @@ func TestGenerateNancyIgnoreEntry(t *testing.T) {
 		{
 			name:     "first ignore records today as the first ignore date",
 			since:    "",
-			expected: fresh("CVE-2022-29153", day(0)),
+			expected: fresh(testCVE, day(0)),
 		},
 		{
 			name:     "renewal keeps the first ignore date",
-			since:    "2026-03-04",
-			expected: fresh("CVE-2022-29153", "2026-03-04"),
+			since:    firstIgnoreDate,
+			expected: fresh(testCVE, firstIgnoreDate),
 		},
 		{
 			name:     "unparsable first ignore date falls back to today",
 			since:    "not-a-date",
-			expected: fresh("CVE-2022-29153", day(0)),
+			expected: fresh(testCVE, day(0)),
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.expected, generateNancyIgnoreEntry(Vulnerability{ID: "CVE-2022-29153"}, p, tc.since))
+			require.Equal(t, tc.expected, generateNancyIgnoreEntry(Vulnerability{ID: testCVE}, p, tc.since))
 		})
 	}
 }
@@ -75,28 +84,42 @@ func TestParseIgnoreEntry(t *testing.T) {
 		{
 			name:     "entry with a first ignore date",
 			line:     "CVE-2022-29153 until=2026-10-17 # github.com/foo/bar@v1.2.3 since=2026-03-04",
-			expected: ignoreEntry{cve: "CVE-2022-29153", until: "2026-10-17", since: "2026-03-04"},
+			expected: ignoreEntry{cve: testCVE, until: legacyExpiryDate, since: firstIgnoreDate},
 			ok:       true,
 		},
 		{
 			name:     "entry without a first ignore date",
 			line:     "CVE-2022-29153 until=2026-10-17 # github.com/foo/bar@v1.2.3",
-			expected: ignoreEntry{cve: "CVE-2022-29153", until: "2026-10-17"},
+			expected: ignoreEntry{cve: testCVE, until: legacyExpiryDate},
 			ok:       true,
 		},
 		{
 			name:     "entry with extra spacing",
 			line:     "CVE-2022-29153  until=2026-10-17  #  github.com/foo/bar@v1.2.3  since=2026-03-04",
-			expected: ignoreEntry{cve: "CVE-2022-29153", until: "2026-10-17", since: "2026-03-04"},
+			expected: ignoreEntry{cve: testCVE, until: legacyExpiryDate, since: firstIgnoreDate},
 			ok:       true,
 		},
 		{
-			name: "line without an expiration date",
-			line: "CVE-2022-29153 # not applicable, we do not use this code path",
+			name:     "line without an expiration date",
+			line:     permanentIgnore,
+			expected: ignoreEntry{cve: testCVE},
+			ok:       true,
 		},
 		{
-			name: "line with the expiration date in the wrong position",
-			line: "CVE-2022-29153 # github.com/foo/bar@v1.2.3 until=2026-10-17",
+			name:     "expiration in the comment does not expire the entry",
+			line:     "CVE-2022-29153 # github.com/foo/bar@v1.2.3 until=2026-10-17",
+			expected: ignoreEntry{cve: testCVE},
+			ok:       true,
+		},
+		{
+			name:     "expiration needs no separating whitespace",
+			line:     "CVE-2022-29153until=2099-12-01# since=2026-01-01",
+			expected: ignoreEntry{cve: testCVE, until: "2099-12-01", since: "2026-01-01"},
+			ok:       true,
+		},
+		{
+			name: "invalid expiration date",
+			line: invalidIgnore,
 		},
 		{
 			name: "line holding only an expiration date",
@@ -131,20 +154,20 @@ func TestUpdateNancyIgnoreLines(t *testing.T) {
 		{
 			name:            "first ignore of a vulnerability",
 			lines:           []string{},
-			vulnerabilities: []Vulnerability{{ID: "CVE-2022-29153"}},
-			expected:        []string{fresh("CVE-2022-29153", day(0))},
+			vulnerabilities: []Vulnerability{{ID: testCVE}},
+			expected:        []string{fresh(testCVE, day(0))},
 		},
 		{
 			name:            "renewal keeps the first ignore date of the existing entry",
 			lines:           []string{fmt.Sprintf("CVE-2022-29153 until=%s # github.com/foo/bar@v1.0.0 since=2026-03-04", day(3))},
-			vulnerabilities: []Vulnerability{{ID: "CVE-2022-29153"}},
-			expected:        []string{fresh("CVE-2022-29153", "2026-03-04")},
+			vulnerabilities: []Vulnerability{{ID: testCVE}},
+			expected:        []string{fresh(testCVE, firstIgnoreDate)},
 		},
 		{
 			name:            "renewal of a legacy entry treats the vulnerability as first seen now",
 			lines:           []string{fmt.Sprintf("CVE-2022-29153 until=%s # github.com/foo/bar@v1.0.0", day(3))},
-			vulnerabilities: []Vulnerability{{ID: "CVE-2022-29153"}},
-			expected:        []string{fresh("CVE-2022-29153", day(0))},
+			vulnerabilities: []Vulnerability{{ID: testCVE}},
+			expected:        []string{fresh(testCVE, day(0))},
 		},
 		{
 			name:            "expired entry for a vulnerability that is gone is dropped",
@@ -159,10 +182,22 @@ func TestUpdateNancyIgnoreLines(t *testing.T) {
 			expected:        []string{unexpiredOther},
 		},
 		{
-			name:            "line without an expiration date is deleted",
-			lines:           []string{"CVE-2022-29153 # not applicable, we do not use this code path"},
+			name:            "line without an expiration date is kept",
+			lines:           []string{permanentIgnore},
 			vulnerabilities: []Vulnerability{},
-			expected:        []string{},
+			expected:        []string{permanentIgnore},
+		},
+		{
+			name:            "unrecognized entry is kept",
+			lines:           []string{invalidIgnore},
+			vulnerabilities: []Vulnerability{},
+			expected:        []string{invalidIgnore},
+		},
+		{
+			name:            "compact expiration entry is kept",
+			lines:           []string{compactIgnore},
+			vulnerabilities: []Vulnerability{},
+			expected:        []string{compactIgnore},
 		},
 		{
 			name:            "comment and blank lines are kept",
@@ -206,7 +241,7 @@ func TestUpdateNancyIgnoreLinesReportsOverdue(t *testing.T) {
 			policy: IgnorePolicy{ReportOverdue: true, MaxAgeDays: DefaultMaxIgnoreAgeDays},
 			expected: []OverdueIgnore{
 				{
-					CVE:     "CVE-2022-29153",
+					CVE:     testCVE,
 					Package: "github.com/foo/bar@v1.2.3",
 					Since:   day(-200),
 					AgeDays: 200,
@@ -235,7 +270,7 @@ func TestUpdateNancyIgnoreLinesReportsOverdue(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			vulnerabilities := []Vulnerability{{ID: "CVE-2022-29153"}}
+			vulnerabilities := []Vulnerability{{ID: testCVE}}
 
 			_, overdue := updateNancyIgnoreLines(tc.lines, vulnerabilities, p, tc.policy)
 			require.Equal(t, tc.expected, overdue)
@@ -248,36 +283,36 @@ func TestIgnoreVulnerabilities(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".nancy-ignore")
 
 	// A missing file is created with the first entry.
-	overdue, err := IgnoreVulnerabilities([]Vulnerability{{ID: "CVE-2022-29153"}}, p, path, IgnorePolicy{})
+	overdue, err := IgnoreVulnerabilities([]Vulnerability{{ID: testCVE}}, p, path, IgnorePolicy{})
 	require.NoError(t, err)
 	require.Empty(t, overdue)
 
-	content, err := os.ReadFile(path)
+	content, err := os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
-	require.Equal(t, fresh("CVE-2022-29153", day(0))+"\n", string(content))
+	require.Equal(t, fresh(testCVE, day(0))+"\n", string(content))
 
 	// A second run renews the entry and keeps the first ignore date.
 	require.NoError(t, os.WriteFile(path, []byte(
 		fmt.Sprintf("CVE-2022-29153 until=%s # github.com/foo/bar@v1.0.0 since=%s\n", day(3), day(-200)),
-	), 0640))
+	), 0o600))
 
 	overdue, err = IgnoreVulnerabilities(
-		[]Vulnerability{{ID: "CVE-2022-29153"}},
+		[]Vulnerability{{ID: testCVE}},
 		p,
 		path,
 		IgnorePolicy{ReportOverdue: true, MaxAgeDays: DefaultMaxIgnoreAgeDays},
 	)
 	require.NoError(t, err)
 	require.Equal(t, []OverdueIgnore{{
-		CVE:     "CVE-2022-29153",
+		CVE:     testCVE,
 		Package: "github.com/foo/bar@v1.2.3",
 		Since:   day(-200),
 		AgeDays: 200,
 	}}, overdue)
 
-	content, err = os.ReadFile(path)
+	content, err = os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
-	require.Equal(t, fresh("CVE-2022-29153", day(-200))+"\n", string(content))
+	require.Equal(t, fresh(testCVE, day(-200))+"\n", string(content))
 }
 
 func TestIgnoreVulnerabilitiesKeepsALastLineWithoutNewline(t *testing.T) {
@@ -286,12 +321,31 @@ func TestIgnoreVulnerabilitiesKeepsALastLineWithoutNewline(t *testing.T) {
 	other := fmt.Sprintf("CVE-2021-00001 until=%s # github.com/baz/qux@v1.0.0 since=%s", day(3), day(-1))
 	require.NoError(t, os.WriteFile(path, []byte(other), 0o600))
 
-	_, err := IgnoreVulnerabilities([]Vulnerability{{ID: "CVE-2022-29153"}}, p, path, IgnorePolicy{})
+	_, err := IgnoreVulnerabilities([]Vulnerability{{ID: testCVE}}, p, path, IgnorePolicy{})
 	require.NoError(t, err)
 
 	content, err := os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
-	require.Equal(t, other+"\n"+fresh("CVE-2022-29153", day(0))+"\n", string(content))
+	require.Equal(t, other+"\n"+fresh(testCVE, day(0))+"\n", string(content))
+}
+
+func TestIgnoreVulnerabilitiesPreservesActiveSyntax(t *testing.T) {
+	for _, entry := range []string{
+		"CVE-2021-00001 # permanent exception\n",
+		"CVE-2021-00001until=2099-12-01# compact entry\n",
+		"\n",
+		"\n\n",
+	} {
+		t.Run(fmt.Sprintf("entry=%q", entry), func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), ".nancy-ignore")
+			require.NoError(t, os.WriteFile(filename, []byte(entry), 0o600))
+			_, err := IgnoreVulnerabilities([]Vulnerability{{ID: testCVE}}, testPackage(t), filename, IgnorePolicy{})
+			require.NoError(t, err)
+			content, err := os.ReadFile(filepath.Clean(filename))
+			require.NoError(t, err)
+			require.Equal(t, entry+fresh(testCVE, day(0))+"\n", string(content))
+		})
+	}
 }
 
 func TestPruneIgnoreLines(t *testing.T) {
@@ -309,29 +363,39 @@ func TestPruneIgnoreLines(t *testing.T) {
 		{
 			name:         "entry the scan matched is kept",
 			lines:        []string{matchedEntry},
-			matched:      map[string]bool{"CVE-2022-29153": true},
+			matched:      map[string]bool{testCVE: true},
 			expectedKept: []string{matchedEntry},
 		},
 		{
 			name:            "unexpired entry the scan did not match is removed",
 			lines:           []string{matchedEntry, unmatchedEntry},
-			matched:         map[string]bool{"CVE-2022-29153": true},
+			matched:         map[string]bool{testCVE: true},
 			expectedKept:    []string{matchedEntry},
 			expectedRemoved: []string{unmatchedEntry},
 		},
 		{
 			name:            "expired entry is removed",
 			lines:           []string{expiredEntry},
-			matched:         map[string]bool{"CVE-2022-29153": true},
+			matched:         map[string]bool{testCVE: true},
 			expectedKept:    []string{},
 			expectedRemoved: []string{expiredEntry},
 		},
 		{
-			name:            "entry without an expiration date is removed",
-			lines:           []string{"CVE-2022-29153 # not applicable"},
-			matched:         map[string]bool{"CVE-2022-29153": true},
-			expectedKept:    []string{},
-			expectedRemoved: []string{"CVE-2022-29153 # not applicable"},
+			name:         "matched entry without an expiration date is kept",
+			lines:        []string{"CVE-2022-29153 # not applicable"},
+			matched:      map[string]bool{testCVE: true},
+			expectedKept: []string{"CVE-2022-29153 # not applicable"},
+		},
+		{
+			name:         "matched compact expiration entry is kept",
+			lines:        []string{compactIgnore},
+			matched:      map[string]bool{testCVE: true},
+			expectedKept: []string{compactIgnore},
+		},
+		{
+			name:         "unrecognized entry is kept",
+			lines:        []string{invalidIgnore},
+			expectedKept: []string{invalidIgnore},
 		},
 		{
 			name:            "comment and blank lines are kept",
@@ -344,7 +408,7 @@ func TestPruneIgnoreLines(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			kept, removed := pruneIgnoreLines(tc.lines, tc.matched)
+			kept, removed := pruneIgnoreLines(tc.lines, tc.matched, true)
 			require.Equal(t, tc.expectedKept, kept)
 			require.Equal(t, tc.expectedRemoved, removed)
 		})
@@ -355,13 +419,14 @@ func TestPruneIgnores(t *testing.T) {
 	matchedEntry := fmt.Sprintf("CVE-2022-29153 until=%s # github.com/foo/bar@v1.0.0 since=%s", day(3), day(-10))
 	unmatchedEntry := fmt.Sprintf("CVE-2021-00001 until=%s # github.com/baz/qux@v1.0.0 since=%s", day(3), day(-10))
 	content := "# kept\n" + matchedEntry + "\n" + unmatchedEntry + "\n"
-	scan := ScanResult{Matched: map[string]bool{"CVE-2022-29153": true}, Audited: 12}
+	scan := ScanResult{Matched: map[string]bool{testCVE: true}, Audited: 12, Complete: true}
+	policy := IgnorePolicy{PruneUnused: true}
 
 	t.Run("removes the entries the scan did not match", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".nancy-ignore")
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
-		removed, err := PruneIgnores(path, scan)
+		removed, err := PruneIgnores(path, scan, policy)
 		require.NoError(t, err)
 		require.Equal(t, []string{unmatchedEntry}, removed)
 
@@ -374,7 +439,7 @@ func TestPruneIgnores(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".nancy-ignore")
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
-		removed, err := PruneIgnores(path, ScanResult{Matched: map[string]bool{}})
+		removed, err := PruneIgnores(path, ScanResult{Matched: map[string]bool{}}, policy)
 		require.NoError(t, err)
 		require.Empty(t, removed)
 
@@ -388,7 +453,7 @@ func TestPruneIgnores(t *testing.T) {
 		untouched := "# no trailing newline\n" + matchedEntry
 		require.NoError(t, os.WriteFile(path, []byte(untouched), 0o600))
 
-		removed, err := PruneIgnores(path, scan)
+		removed, err := PruneIgnores(path, scan, policy)
 		require.NoError(t, err)
 		require.Empty(t, removed)
 
@@ -400,9 +465,59 @@ func TestPruneIgnores(t *testing.T) {
 	t.Run("missing file is not created", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".nancy-ignore")
 
-		removed, err := PruneIgnores(path, scan)
+		removed, err := PruneIgnores(path, scan, policy)
 		require.NoError(t, err)
 		require.Empty(t, removed)
 		require.NoFileExists(t, path)
 	})
+}
+
+func TestPruneIgnoresRequiresExplicitPolicyAndReliableMatches(t *testing.T) {
+	matched := "CVE-2022-29153 until=2099-12-01"
+	unmatched := "CVE-2021-00001 until=2099-12-01"
+	expired := "CVE-2020-00001 until=2000-01-01"
+	content := matched + "\n" + unmatched + "\n" + expired + "\n"
+
+	for _, testCase := range []struct {
+		name   string
+		scan   ScanResult
+		policy IgnorePolicy
+	}{
+		{
+			name: "default policy keeps entries outside the current build",
+			scan: ScanResult{Audited: 3, Complete: true, Matched: map[string]bool{testCVE: true}},
+		},
+		{
+			name:   "empty match set keeps active entries",
+			scan:   ScanResult{Audited: 3, Complete: true},
+			policy: IgnorePolicy{PruneUnused: true},
+		},
+		{
+			name:   "generated file matches do not authorize pruning",
+			scan:   ScanResult{Audited: 3, Complete: true, Matched: map[string]bool{"CVE-2099-00001": true}},
+			policy: IgnorePolicy{PruneUnused: true},
+		},
+		{
+			name:   "incomplete report keeps active entries",
+			scan:   ScanResult{Audited: 3, Matched: map[string]bool{testCVE: true}},
+			policy: IgnorePolicy{PruneUnused: true},
+		},
+		{
+			name:   "expired matches do not authorize pruning",
+			scan:   ScanResult{Audited: 3, Complete: true, Matched: map[string]bool{"CVE-2020-00001": true}},
+			policy: IgnorePolicy{PruneUnused: true},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), ".nancy-ignore")
+			require.NoError(t, os.WriteFile(filename, []byte(content), 0o600))
+
+			removed, err := PruneIgnores(filename, testCase.scan, testCase.policy)
+			require.NoError(t, err)
+			require.Equal(t, []string{expired}, removed)
+			got, err := os.ReadFile(filepath.Clean(filename))
+			require.NoError(t, err)
+			require.Equal(t, matched+"\n"+unmatched+"\n", string(got))
+		})
+	}
 }

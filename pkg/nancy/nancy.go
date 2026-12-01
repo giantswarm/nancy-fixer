@@ -107,6 +107,8 @@ type ScanResult struct {
 	Matched map[string]bool
 	// Audited is the number of packages nancy scanned.
 	Audited int
+	// Complete reports whether every audited package has a valid report.
+	Complete bool
 }
 
 func Scan(logger *pterm.Logger, dir string) (ScanResult, error) {
@@ -135,6 +137,7 @@ func Scan(logger *pterm.Logger, dir string) (ScanResult, error) {
 		Vulnerable: vulnerablePackages,
 		Matched:    matched,
 		Audited:    nancyOutput.NumAudited,
+		Complete:   nancyOutput.NumAudited == len(nancyOutput.Audited) && len(nancyOutput.Invalid) == 0,
 	}, nil
 }
 
@@ -159,9 +162,7 @@ func RunSleuth(logger *pterm.Logger, dir string) (NancySleuthOutputJSON, error) 
 		Stderr: &goStdErr,
 		// Override GOTOOLCHAIN so Go can switch to the version required by the
 		// target repo's go.mod, even when the parent process has GOTOOLCHAIN=local.
-		// CGO_ENABLED=0 selects the packages the CI scan of `make nancy` selects,
-		// so the exclusions that match here are the ones CI needs.
-		Env: append(os.Environ(), "GOTOOLCHAIN=auto", "CGO_ENABLED=0"),
+		Env: append(os.Environ(), "GOTOOLCHAIN=auto"),
 	}
 
 	var out bytes.Buffer
