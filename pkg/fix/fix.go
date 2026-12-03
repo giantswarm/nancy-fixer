@@ -17,17 +17,17 @@ import (
 
 const DefaultNancyIgnorePath = ".nancy-ignore"
 
-// getVulnerablePackages runs nancy; tests replace it to fake the scan.
-var getVulnerablePackages = nancy.GetVulnerablePackages
+var scan = nancy.Scan
 
 func Fix(logger *pterm.Logger, cwd string, policy nancy.IgnorePolicy) error {
 	logger.Info("Gathering vulnerable packages")
 
 	logger.Debug("Calling nancy to find vulnerabilities for path: ", logger.Args("cwd", cwd))
-	vulnerablePackages, err := getVulnerablePackages(logger, cwd)
+	result, err := scan(logger, cwd)
 	if err != nil {
 		return errors.Cause(err)
 	}
+	vulnerablePackages := result.Vulnerable
 
 	logger.Info(fmt.Sprintf("Found %d vulnerable packages", len(vulnerablePackages)))
 
@@ -87,19 +87,29 @@ func Fix(logger *pterm.Logger, cwd string, policy nancy.IgnorePolicy) error {
 
 		// refresh list of vulnerable packages, as the fix might have
 		// impacted other vulnerable packages
-		vulnerablePackages, err = getVulnerablePackages(logger, cwd)
-
-		if err != nil {
-			return errors.Cause(err)
+		if fixResult.verifiedScan != nil {
+			result = *fixResult.verifiedScan
+		} else {
+			result, err = scan(logger, cwd)
+			if err != nil {
+				return errors.Cause(err)
+			}
 		}
+		vulnerablePackages = result.Vulnerable
 
 		logger.Debug(fmt.Sprintf("%d vulnerable packages remaining", len(vulnerablePackages)))
 
 	}
 
+	removedIgnores, err := nancy.PruneIgnores(path.Join(cwd, DefaultNancyIgnorePath), result, policy)
+	if err != nil {
+		return errors.Cause(err)
+	}
+
 	logging.LogSection(logger, "Summary")
 	LogFixReasonSummary(logger, fixReasonSummary)
 	LogOverdueIgnores(logger, overdueIgnores)
+	LogRemovedIgnores(logger, removedIgnores)
 
 	return nil
 }
@@ -207,7 +217,7 @@ func performUpdateSteps(
 		return updateResult, errors.Cause(err)
 	}
 
-	parentResult, err := getAndUpdateParents(logger, cwd, p, moduleName)
+	parentResult, verifiedScan, err := getAndUpdateParents(logger, cwd, p, moduleName)
 	updateResult.ParentResult = parentResult
 
 	if err != nil {
@@ -215,6 +225,7 @@ func performUpdateSteps(
 	}
 
 	if parentResult == ParentSuccess {
+		updateResult.verifiedScan = verifiedScan
 		return updateResult, nil
 	}
 
@@ -225,8 +236,9 @@ func performUpdateSteps(
 		return updateResult, errors.Cause(err)
 	}
 
-	bumpResult, err := bumpAndCheck(logger, cwd, p, newestVersion)
+	bumpResult, verifiedScan, err := bumpAndCheck(logger, cwd, p, newestVersion)
 	updateResult.BumpResult = bumpResult
+	updateResult.verifiedScan = verifiedScan
 
 	if err != nil {
 		return updateResult, errors.Cause(err)
@@ -249,10 +261,10 @@ func getAndUpdateParents(
 	cwd string,
 	p nancy.VulnerablePackage,
 	moduleName modules.PackageName,
-) (ParentUpdateResult, error) {
+) (ParentUpdateResult, *nancy.ScanResult, error) {
 	dependencyLinks, err := modules.BuildDependencyLinks(cwd)
 	if err != nil {
-		return ParentError, errors.Cause(err)
+		return ParentError, nil, errors.Cause(err)
 	}
 	reverseDependencyMap := modules.BuildReverseDependencyMap(dependencyLinks)
 
@@ -264,7 +276,7 @@ func getAndUpdateParents(
 	)
 	if len(rootParents) == 0 {
 		logger.Error("No root parents found, but should always be at least one")
-		return ParentError, nil
+		return ParentError, nil, nil
 	}
 
 	LogParents(logger, rootParents, p.Name)
@@ -273,19 +285,19 @@ func getAndUpdateParents(
 	if result == ParentBrokeBuild ||
 		result == ParentError ||
 		result == ParentUpdateNoUpdateAvailable {
-		return result, errors.Cause(err)
+		return result, nil, errors.Cause(err)
 	}
 
-	isFixed, err := checkVulnerabilityFixed(logger, cwd, p.Name)
+	isFixed, verifiedScan, err := checkVulnerabilityFixed(logger, cwd, p.Name)
 	if err != nil {
-		return ParentError, errors.Cause(err)
+		return ParentError, nil, errors.Cause(err)
 	}
 	if !isFixed {
 		logger.Info("Updating parents did not fix vulnerability")
-		return ParentDidNotFixVulnerability, nil
+		return ParentDidNotFixVulnerability, nil, nil
 	}
 	logger.Info("Updating parents fixed vulnerability")
-	return ParentSuccess, nil
+	return ParentSuccess, verifiedScan, nil
 
 }
 
@@ -390,6 +402,7 @@ type SanityCheckResult int
 type UpdateResult struct {
 	BumpResult   BumpResult
 	ParentResult ParentUpdateResult
+	verifiedScan *nancy.ScanResult
 }
 
 func makeEmptyUpdateResult() UpdateResult {
@@ -403,6 +416,7 @@ type FixResult struct {
 	BumpResult   BumpResult
 	ParentResult ParentUpdateResult
 	Ignored      bool
+	verifiedScan *nancy.ScanResult
 }
 
 type FixReason int
@@ -493,6 +507,7 @@ func makeEmptyFixResult() FixResult {
 func (r FixResult) injectUpdateResult(updateResult UpdateResult) FixResult {
 	r.BumpResult = updateResult.BumpResult
 	r.ParentResult = updateResult.ParentResult
+	r.verifiedScan = updateResult.verifiedScan
 	return r
 }
 
@@ -505,57 +520,53 @@ func bumpAndCheck(
 	cwd string,
 	p nancy.VulnerablePackage,
 	newestVersion modules.SemanticVersion,
-) (BumpResult, error) {
+) (BumpResult, *nancy.ScanResult, error) {
 	err := modules.UpdatePackage(cwd, p.Name, newestVersion)
 	if err != nil {
 		// as for a parent update, a failing go get or go mod tidy means the
 		// bump breaks the build
 		logger.Debug("Bumping the vulnerable module failed, assuming broken build",
 			logger.Args("package", p.Name, "version", newestVersion, "error", err.Error()))
-		return BumpBrokeBuild, nil
+		return BumpBrokeBuild, nil, nil
 	}
 
-	result, err := performSanityCheck(logger, cwd, p.ToPackage())
-	if err != nil {
-		return BumpError, errors.Cause(err)
-	}
-	return result, nil
+	return performSanityCheck(logger, cwd, p.ToPackage())
 }
 
 func performSanityCheck(
 	logger *pterm.Logger,
 	cwd string,
 	p modules.Package,
-) (result BumpResult, err error) {
-	isFixed, err := checkVulnerabilityFixed(logger, cwd, p.Name)
+) (BumpResult, *nancy.ScanResult, error) {
+	isFixed, verifiedScan, err := checkVulnerabilityFixed(logger, cwd, p.Name)
 	if err != nil {
-		return BumpError, errors.Cause(err)
+		return BumpError, nil, errors.Cause(err)
 	}
 	if !isFixed {
-		return BumpDidNotFixVulnerability, nil
+		return BumpDidNotFixVulnerability, nil, nil
 	}
 
 	vetOk, vetErr := modules.VetSuceeds(cwd)
 	if !vetOk {
 		logger.Debug("go vet failed after bump",
 			logger.Args("package", p.Name, "error", vetErr))
-		return BumpBrokeBuild, nil
+		return BumpBrokeBuild, nil, nil
 	}
-	return BumpSuccess, nil
+	return BumpSuccess, verifiedScan, nil
 }
 
 func checkVulnerabilityFixed(
 	logger *pterm.Logger,
 	cwd string,
 	name modules.PackageName,
-) (bool, error) {
-	newVulnerablePackages, err := getVulnerablePackages(logger, cwd)
+) (bool, *nancy.ScanResult, error) {
+	result, err := scan(logger, cwd)
 	if err != nil {
-		return false, errors.Cause(err)
+		return false, nil, errors.Cause(err)
 	}
-	if nancy.VulnerablePackagesContain(newVulnerablePackages, name) {
-		return false, nil
+	if nancy.VulnerablePackagesContain(result.Vulnerable, name) {
+		return false, nil, nil
 	}
-	return true, nil
+	return true, &result, nil
 
 }

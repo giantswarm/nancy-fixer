@@ -2,6 +2,8 @@ package fix
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,11 +21,12 @@ import (
 )
 
 const (
-	pseudoVersion = "v0.0.0-20260101000000-abcdefabcdef"
-	vulnOld       = "v1.0.0"
-	vulnNew       = "v1.1.0"
-	vulnModule    = "example.com/vuln"
-	cve           = "CVE-2024-12886"
+	pseudoVersion  = "v0.0.0-20260101000000-abcdefabcdef"
+	vulnOld        = "v1.0.0"
+	vulnNew        = "v1.1.0"
+	vulnModule     = "example.com/vuln"
+	cve            = "CVE-2024-12886"
+	vulnSourceFile = "vuln.go"
 )
 
 // TestFixVulnerablePackage runs the fix against modules served from a local
@@ -118,7 +121,7 @@ func TestFixVulnerablePackage(t *testing.T) {
 					continue
 				}
 				gomodtest.WriteModule(t, proxy, vulnModule, v, "module example.com/vuln\n\ngo 1.21\n", map[string]string{
-					"vuln.go": "package vuln\n\nfunc Name() string { return \"vuln\" }\n",
+					vulnSourceFile: "package vuln\n\nfunc Name() string { return \"vuln\" }\n",
 				})
 			}
 			cwd := t.TempDir()
@@ -137,6 +140,13 @@ func TestFixVulnerablePackage(t *testing.T) {
 
 			result, _, err := FixVulnerablePackage(logger, cwd, p, history, nancy.IgnorePolicy{})
 			require.NoError(t, err)
+			if result.isFixed() && !result.Ignored {
+				require.NotNil(t, result.verifiedScan)
+				require.Empty(t, result.verifiedScan.Vulnerable)
+			} else {
+				require.Nil(t, result.verifiedScan)
+			}
+			result.verifiedScan = nil
 			require.Equal(t, tc.expectedResult, result)
 			require.Equal(t, tc.expectedVuln, requiredVersion(t, cwd, vulnModule))
 
@@ -179,25 +189,36 @@ func writeApp(t *testing.T, proxy, cwd, vulnVersion string, replaced bool) {
 
 // fakeScan reports example.com/vuln as vulnerable while the module under test
 // requires one of the given versions.
-func fakeScan(t *testing.T, vulnerable []string) {
+func fakeScan(t *testing.T, vulnerable []string) *int {
 	t.Helper()
 
-	original := getVulnerablePackages
-	t.Cleanup(func() { getVulnerablePackages = original })
+	original := scan
+	t.Cleanup(func() { scan = original })
+	calls := 0
 
-	getVulnerablePackages = func(_ *pterm.Logger, dir string) ([]nancy.VulnerablePackage, error) {
+	scan = func(_ *pterm.Logger, dir string) (nancy.ScanResult, error) {
+		calls++
+		result := nancy.ScanResult{Audited: 1, Complete: true}
+		ignore, err := os.ReadFile(filepath.Clean(filepath.Join(dir, DefaultNancyIgnorePath)))
+		require.True(t, err == nil || os.IsNotExist(err))
+		if strings.Contains(string(ignore), cve+" until=") {
+			result.Matched = map[string]bool{cve: true}
+			return result, nil
+		}
 		version := requiredVersion(t, dir, vulnModule)
 		for _, v := range vulnerable {
 			if v == version {
-				return []nancy.VulnerablePackage{{
+				result.Vulnerable = []nancy.VulnerablePackage{{
 					Name:            vulnModule,
 					Version:         modules.SemanticVersion(version),
 					Vulnerabilities: []nancy.Vulnerability{{ID: cve}},
-				}}, nil
+				}}
+				break
 			}
 		}
-		return nil, nil
+		return result, nil
 	}
+	return &calls
 }
 
 func requiredVersion(t *testing.T, cwd, path string) string {
@@ -210,4 +231,114 @@ func requiredVersion(t *testing.T, cwd, path string) string {
 	}
 	t.Fatalf("go.mod does not require %s", path)
 	return ""
+}
+
+func TestFixReusesOnlyVerifiedScans(t *testing.T) {
+	for _, testCase := range []struct {
+		name             string
+		newerVuln        bool
+		parentVuln       string
+		brokenVuln       bool
+		brokenParent     bool
+		stillVulnerable  bool
+		failVerification bool
+		expectedVersion  string
+		expectedIgnored  bool
+		expectedScans    int
+	}{
+		{name: "successful bump", newerVuln: true, expectedVersion: vulnNew, expectedScans: 2},
+		{name: "successful parent update", newerVuln: true, parentVuln: vulnNew, expectedVersion: vulnNew, expectedScans: 2},
+		{name: "ineffective parent and bump require a scan after ignoring", newerVuln: true, parentVuln: vulnOld, stillVulnerable: true, expectedVersion: vulnOld, expectedIgnored: true, expectedScans: 4},
+		{name: "ineffective bump requires a scan after ignoring", newerVuln: true, stillVulnerable: true, expectedVersion: vulnOld, expectedIgnored: true, expectedScans: 3},
+		{name: "broken bump requires a scan after rollback and ignoring", newerVuln: true, brokenVuln: true, expectedVersion: vulnOld, expectedIgnored: true, expectedScans: 3},
+		{name: "broken parent update then successful bump", newerVuln: true, parentVuln: vulnNew, brokenParent: true, expectedVersion: vulnNew, expectedScans: 2},
+		{name: "no update requires a scan after ignoring", expectedVersion: vulnOld, expectedIgnored: true, expectedScans: 2},
+		{name: "failed verification rolls back", newerVuln: true, failVerification: true, expectedVersion: vulnOld, expectedScans: 2},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			proxy := gomodtest.NewProxy(t)
+			gomodtest.WriteModule(t, proxy, vulnModule, vulnOld, "module example.com/vuln\n\ngo 1.21\n", map[string]string{
+				vulnSourceFile: "package vuln\n\nfunc Name() string { return \"vuln\" }\n",
+			})
+			if testCase.newerVuln {
+				source := "package vuln\n\nfunc Name() string { return \"fixed\" }\n"
+				if testCase.brokenVuln {
+					source = "package vuln\n\nfunc Name() string { return missing }\n"
+				}
+				gomodtest.WriteModule(t, proxy, vulnModule, vulnNew, "module example.com/vuln\n\ngo 1.21\n", map[string]string{vulnSourceFile: source})
+			}
+			cwd := t.TempDir()
+			writeApp(t, proxy, cwd, vulnOld, false)
+			if testCase.parentVuln != "" {
+				source := "package fork\n\nimport \"example.com/vuln\"\n\nfunc Name() string { return vuln.Name() }\n"
+				if testCase.brokenParent {
+					source = "package fork\n\nfunc Name() string { return missing }\n"
+				}
+				gomodtest.WriteModule(t, proxy, "example.com/fork", "v0.1.0", "module example.com/fork\n\ngo 1.21\n\nrequire example.com/vuln "+testCase.parentVuln+"\n", map[string]string{"fork.go": source})
+			}
+			vulnerable := []string{vulnOld}
+			if testCase.stillVulnerable {
+				vulnerable = append(vulnerable, vulnNew)
+			}
+			scans := fakeScan(t, vulnerable)
+			if testCase.failVerification {
+				fake := scan
+				scan = func(logger *pterm.Logger, directory string) (nancy.ScanResult, error) {
+					result, err := fake(logger, directory)
+					if *scans == 2 {
+						return nancy.ScanResult{}, errors.New("scan unavailable")
+					}
+					return result, err
+				}
+			}
+			logger := pterm.DefaultLogger.WithFormatter(pterm.LogFormatterJSON).WithWriter(io.Discard)
+			err := Fix(logger, cwd, nancy.IgnorePolicy{})
+			require.NoError(t, err)
+			require.Equal(t, testCase.expectedScans, *scans)
+			require.Equal(t, testCase.expectedVersion, requiredVersion(t, cwd, vulnModule))
+			if testCase.expectedIgnored {
+				content, err := os.ReadFile(filepath.Clean(filepath.Join(cwd, DefaultNancyIgnorePath)))
+				require.NoError(t, err)
+				require.Contains(t, string(content), cve+" until=")
+			} else {
+				require.NoFileExists(t, filepath.Join(cwd, DefaultNancyIgnorePath))
+			}
+		})
+	}
+}
+
+func TestFixIgnoreCleanupPolicy(t *testing.T) {
+	for _, pruneUnused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prune unused=%t", pruneUnused), func(t *testing.T) {
+			directory := t.TempDir()
+			gomodtest.WriteFile(t, filepath.Join(directory, "go.mod"), "module example.com/app\n\ngo 1.21\n")
+			gomodtest.WriteFile(t, filepath.Join(directory, "go.sum"), "")
+			active := "# comment\n\nCVE-2022-29153 # permanent\nCVE-2021-00001until=2099-12-01\n"
+			unmatched := "CVE-2020-00001 until=2099-12-01 # Linux-only dependency\n"
+			gomodtest.WriteFile(t, filepath.Join(directory, DefaultNancyIgnorePath), active+unmatched+"CVE-2019-00001 until=2000-01-01\n")
+			generated := "CVE-2018-00001 until=2000-01-01\n"
+			generatedPath := filepath.Join(directory, ".nancy-ignore.generated")
+			gomodtest.WriteFile(t, generatedPath, generated)
+			original := scan
+			t.Cleanup(func() { scan = original })
+			calls := 0
+			scan = func(_ *pterm.Logger, _ string) (nancy.ScanResult, error) {
+				calls++
+				return nancy.ScanResult{Audited: 3, Complete: true, Matched: map[string]bool{"CVE-2022-29153": true, "CVE-2021-00001": true}}, nil
+			}
+			logger := pterm.DefaultLogger.WithFormatter(pterm.LogFormatterJSON).WithWriter(io.Discard)
+			require.NoError(t, Fix(logger, directory, nancy.IgnorePolicy{PruneUnused: pruneUnused}))
+			require.Equal(t, 1, calls)
+			content, err := os.ReadFile(filepath.Clean(filepath.Join(directory, DefaultNancyIgnorePath)))
+			require.NoError(t, err)
+			expected := active
+			if !pruneUnused {
+				expected += unmatched
+			}
+			require.Equal(t, expected, string(content))
+			content, err = os.ReadFile(filepath.Clean(generatedPath))
+			require.NoError(t, err)
+			require.Equal(t, generated, string(content))
+		})
+	}
 }

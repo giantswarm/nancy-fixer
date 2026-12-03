@@ -9,6 +9,8 @@ import (
 	"github.com/giantswarm/nancy-fixer/internal/gomodtest"
 )
 
+const vulnSourceFile = "vuln.go"
+
 // TestUpdatePackageNeverAddsReplaceOrExclude bumps a vulnerable indirect
 // dependency whose only parent has no newer version. The bump must raise the
 // required version and must not write a replace or exclude directive, which
@@ -16,10 +18,10 @@ import (
 func TestUpdatePackageNeverAddsReplaceOrExclude(t *testing.T) {
 	proxy := gomodtest.NewProxy(t)
 	gomodtest.WriteModule(t, proxy, "example.com/vuln", "v1.0.0", "module example.com/vuln\n\ngo 1.21\n", map[string]string{
-		"vuln.go": "package vuln\n\nfunc Version() string { return \"v1.0.0\" }\n",
+		vulnSourceFile: "package vuln\n\nfunc Version() string { return \"v1.0.0\" }\n",
 	})
 	gomodtest.WriteModule(t, proxy, "example.com/vuln", "v1.1.0", "module example.com/vuln\n\ngo 1.21\n", map[string]string{
-		"vuln.go": "package vuln\n\nfunc Version() string { return \"v1.1.0\" }\n",
+		vulnSourceFile: "package vuln\n\nfunc Version() string { return \"v1.1.0\" }\n",
 	})
 	gomodtest.WriteModule(t, proxy, "example.com/parent", "v1.0.0", "module example.com/parent\n\ngo 1.21\n\nrequire example.com/vuln v1.0.0\n", map[string]string{
 		"parent.go": "package parent\n\nimport \"example.com/vuln\"\n\nfunc Version() string { return vuln.Version() }\n",
@@ -161,7 +163,7 @@ func TestGetNewestVersionPreReleasesOnly(t *testing.T) {
 func TestGetNewestVersionProxyError(t *testing.T) {
 	proxy := gomodtest.NewProxy(t)
 	gomodtest.WriteModule(t, proxy, "example.com/vuln", vulnOld, "module example.com/vuln\n\ngo 1.21\n", map[string]string{
-		"vuln.go": "package vuln\n\nfunc Name() string { return \"vuln\" }\n",
+		vulnSourceFile: "package vuln\n\nfunc Name() string { return \"vuln\" }\n",
 	})
 
 	cwd := t.TempDir()
