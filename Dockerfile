@@ -1,4 +1,4 @@
-FROM gsoci.azurecr.io/giantswarm/golang:1.27.4
+FROM gsoci.azurecr.io/giantswarm/golang:1.27.5
 
 ARG TARGETARCH
 
