@@ -16,27 +16,27 @@ func TestErrorPredicates(t *testing.T) {
 		{
 			name:     "invalid semantic version",
 			is:       IsInvalidSemVerError,
-			sentinel: invalidSemVerError,
+			sentinel: errInvalidSemVer,
 		},
 		{
 			name:     "invalid dependency line",
 			is:       IsInvalidDependencyLineError,
-			sentinel: invalidDependencyLineError,
+			sentinel: errInvalidDependencyLine,
 		},
 		{
 			name:     "invalid module list",
 			is:       IsInvalidModuleListError,
-			sentinel: invalidModuleListError,
+			sentinel: errInvalidModuleList,
 		},
 		{
 			name:     "no versions found",
 			is:       IsNoVersionsFoundError,
-			sentinel: noVersionsFoundError,
+			sentinel: errNoVersionsFound,
 		},
 		{
 			name:     "go mod tidy failed",
 			is:       IsGoModTidyError,
-			sentinel: goModTidyError,
+			sentinel: errGoModTidy,
 		},
 	}
 
