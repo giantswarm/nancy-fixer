@@ -25,7 +25,7 @@ func BuildSemVer(s string) (SemanticVersion, error) {
 	if !semver.IsValid(s) {
 		return SemanticVersion(
 			"",
-		), fmt.Errorf("%s is not a valid semantic version: %w", s, invalidSemVerError)
+		), fmt.Errorf("%s is not a valid semantic version: %w", s, errInvalidSemVer)
 	}
 
 	return SemanticVersion(s), nil
@@ -103,7 +103,7 @@ func GetNewestVersion(name PackageName) (SemanticVersion, error) {
 
 	versions = RemovePreReleaseVersions(versions)
 	if len(versions) == 0 {
-		return "", fmt.Errorf("no versions found for %s: %w", name, noVersionsFoundError)
+		return "", fmt.Errorf("no versions found for %s: %w", name, errNoVersionsFound)
 	}
 
 	stringSemVers := SemVersToStrings(versions)
@@ -123,7 +123,7 @@ func UpdatePackage(cwd string, name PackageName, version SemanticVersion) error 
 
 	err = runGo(cwd, "mod", "tidy")
 	if err != nil {
-		return fmt.Errorf("run go mod tidy: %w: %w", goModTidyError, err)
+		return fmt.Errorf("run go mod tidy: %w: %w", errGoModTidy, err)
 	}
 
 	return nil

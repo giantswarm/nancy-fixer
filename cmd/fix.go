@@ -73,10 +73,15 @@ func ignorePolicyFromFlags(cmd *cobra.Command) (nancy.IgnorePolicy, error) {
 	if err != nil {
 		return nancy.IgnorePolicy{}, err
 	}
+	pruneUnused, err := cmd.Flags().GetBool("prune-unused-ignores")
+	if err != nil {
+		return nancy.IgnorePolicy{}, err
+	}
 
 	return nancy.IgnorePolicy{
 		ReportOverdue: reportOverdue,
 		MaxAgeDays:    maxAgeDays,
+		PruneUnused:   pruneUnused,
 	}, nil
 }
 
@@ -126,4 +131,5 @@ func init() {
 	fixCmd.PersistentFlags().String("dir", cwd, "Directory to check for vulnerable packages")
 	fixCmd.PersistentFlags().Bool("report-overdue-ignores", false, "Report renewed ignore entries that are older than --max-ignore-age-days")
 	fixCmd.PersistentFlags().Int("max-ignore-age-days", nancy.DefaultMaxIgnoreAgeDays, "Age in days above which a renewed ignore entry is reported as overdue")
+	fixCmd.PersistentFlags().Bool("prune-unused-ignores", false, "Remove unmatched ignore entries; requires the same package selection as CI")
 }

@@ -29,6 +29,8 @@ CVE-2022-29153 until=2026-10-17 # github.com/foo/bar@v1.2.3 since=2026-03-04
 
 A later run keeps `since=` and moves `until=` forward.
 
+See [ignore cleanup](docs/ignore-cleanup.md) for automatic expiry cleanup and optional pruning of unused entries.
+
 To list the entries that have been renewed for longer than 90 days use:
 ```
 nancy-fixer fix --report-overdue-ignores
@@ -36,7 +38,7 @@ nancy-fixer fix --report-overdue-ignores
 
 To use a different age use `--max-ignore-age-days`. The report does not change the exit code of the run.
 
-## Steps 
+## Steps
 For each vulnerability, `nancy-fixer` will try three steps:
 1. Update all dependencies that require the vulnerable package (in the case of a direct dependency this could be simply the vulnerable package itself)
 2. Bump the vulnerable package itself with `go get <package>@<newest version>`, and keep the bump only when it fixes the vulnerability and `go vet ./...` passes.
@@ -49,7 +51,7 @@ For each vulnerability, `nancy-fixer` will try three steps:
 ### Major Versions
 Currently, `nancy-fixer` is not aware of different module names for different major versions.
 For example, say you have the dependency `github.com/my/mod/v4` with version
-`v4.1.0`, but there is a version `v5.0.0` available. This would require you to 
+`v4.1.0`, but there is a version `v5.0.0` available. This would require you to
 change the imported module to `github.com/my/mod/v5`.
 However, `nancy-fixer` will never try that.
 
