@@ -100,7 +100,7 @@ func (h *History) Undo() error {
 
 func (h *History) GotoRevision(index int) error {
 	if index < 0 || index >= len(h.Revisions) {
-		return fmt.Errorf("invalid revision index %d: %w", index, invalidRevisionError)
+		return fmt.Errorf("invalid revision index %d: %w", index, errInvalidRevision)
 	}
 	for len(h.Revisions) > index+1 {
 		h.PopRevision()

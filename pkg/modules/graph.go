@@ -40,7 +40,7 @@ func BuildDependencyLinks(cwd string) ([]DependencyLink, error) {
 func buildDependencyLink(line string) (DependencyLink, error) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 2 {
-		return DependencyLink{}, fmt.Errorf("invalid dependency line: %s: %w", line, invalidDependencyLineError)
+		return DependencyLink{}, fmt.Errorf("invalid dependency line: %s: %w", line, errInvalidDependencyLine)
 	}
 	return DependencyLink{
 		Parent: parts[0],
@@ -151,7 +151,7 @@ func GetModuleName(cwd string) (PackageName, error) {
 	}
 	lines := strings.Split(string(out), "\n")
 	if len(lines) != 2 {
-		return "", fmt.Errorf("invalid output of go list -m: %s: %w", out, invalidModuleListError)
+		return "", fmt.Errorf("invalid output of go list -m: %s: %w", out, errInvalidModuleList)
 	}
 	return PackageName(lines[0]), nil
 }

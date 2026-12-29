@@ -20,11 +20,11 @@ const (
 	sincePrefix = "since="
 )
 
-// IgnorePolicy decides whether a renewed entry is reported as overdue. It is
-// disabled by default and never changes the outcome of a run.
+// IgnorePolicy controls ignore cleanup and overdue reporting.
 type IgnorePolicy struct {
 	ReportOverdue bool
 	MaxAgeDays    int
+	PruneUnused   bool
 }
 
 // OverdueIgnore is a renewed entry that has been ignored for longer than the
@@ -54,26 +54,15 @@ func IgnoreVulnerabilities(
 	nancyIgnorePath string,
 	policy IgnorePolicy,
 ) ([]OverdueIgnore, error) {
-	file, err := os.ReadFile(filepath.Clean(nancyIgnorePath))
+	lines, err := readIgnoreLines(nancyIgnorePath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			file = []byte{}
-		} else {
-			return nil, fmt.Errorf("read nancy ignore file: %w", err)
-		}
+		return nil, err
 	}
-	lines := strings.Split(string(file), "\n")
-	lines = lines[:len(lines)-1]
 
 	lines, overdue := updateNancyIgnoreLines(lines, vulnerabilities, p, policy)
 
-	lines = append(lines, "")
-
-	newFile := strings.Join(lines, "\n")
-	// #nosec G306
-	err = os.WriteFile(nancyIgnorePath, []byte(newFile), 0640)
-	if err != nil {
-		return nil, fmt.Errorf("write nancy ignore file: %w", err)
+	if err := writeIgnoreLines(nancyIgnorePath, lines); err != nil {
+		return nil, err
 	}
 
 	return overdue, nil
@@ -96,9 +85,14 @@ func updateNancyIgnoreLines(
 	overdue := []OverdueIgnore{}
 	for _, line := range lines {
 
+		if isComment(line) {
+			newLines = append(newLines, line)
+			continue
+		}
+
 		entry, ok := parseIgnoreEntry(line)
 		if !ok {
-			// Remove lines that don't have an expiration date
+			newLines = append(newLines, line)
 			continue
 		}
 
@@ -131,6 +125,100 @@ func updateNancyIgnoreLines(
 	return newLines, overdue
 }
 
+// PruneIgnores removes expired entries. Removing unmatched entries requires
+// an explicit policy and at least one active entry matched in a complete scan.
+// A scan that audited no package leaves the file unchanged.
+func PruneIgnores(path string, scan ScanResult, policy IgnorePolicy) ([]string, error) {
+	if scan.Audited == 0 {
+		return nil, nil
+	}
+
+	lines, err := readIgnoreLines(path)
+	if err != nil {
+		return nil, err
+	}
+
+	pruneUnused := policy.PruneUnused && scan.Complete
+	if pruneUnused {
+		pruneUnused = false
+		for _, line := range lines {
+			entry, ok := parseIgnoreEntry(line)
+			if ok && !isExpired(entry.until) && scan.Matched[entry.cve] {
+				pruneUnused = true
+				break
+			}
+		}
+	}
+	kept, removed := pruneIgnoreLines(lines, scan.Matched, pruneUnused)
+	if len(removed) == 0 {
+		return nil, nil
+	}
+
+	if err := writeIgnoreLines(path, kept); err != nil {
+		return nil, err
+	}
+
+	return removed, nil
+}
+
+func pruneIgnoreLines(lines []string, matched map[string]bool, pruneUnused bool) (kept []string, removed []string) {
+	kept = []string{}
+	for _, line := range lines {
+		if isComment(line) {
+			kept = append(kept, line)
+			continue
+		}
+
+		entry, ok := parseIgnoreEntry(line)
+		if ok && (isExpired(entry.until) || (pruneUnused && !matched[entry.cve])) {
+			removed = append(removed, line)
+			continue
+		}
+		kept = append(kept, line)
+	}
+
+	return kept, removed
+}
+
+// isComment reports a line nancy reads no exclusion from: everything after
+// '#' is a comment.
+func isComment(line string) bool {
+	content, _, _ := strings.Cut(line, "#")
+	return strings.TrimSpace(content) == ""
+}
+
+// readIgnoreLines returns no lines for a missing file.
+func readIgnoreLines(path string) ([]string, error) {
+	file, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []string{}, nil
+		}
+		return nil, fmt.Errorf("read nancy ignore file: %w", err)
+	}
+
+	if len(file) == 0 {
+		return []string{}, nil
+	}
+
+	content := strings.TrimSuffix(string(file), "\n")
+	return strings.Split(content, "\n"), nil
+}
+
+func writeIgnoreLines(path string, lines []string) error {
+	content := ""
+	if len(lines) > 0 {
+		content = strings.Join(lines, "\n") + "\n"
+	}
+
+	// #nosec G306
+	if err := os.WriteFile(path, []byte(content), 0640); err != nil {
+		return fmt.Errorf("write nancy ignore file: %w", err)
+	}
+
+	return nil
+}
+
 // checkOverdue reports a renewed entry whose first ignore date is older than
 // the policy allows. An entry without since= has no known age and is never
 // overdue on its first renewal.
@@ -157,19 +245,27 @@ func checkOverdue(entry ignoreEntry, p VulnerablePackage, policy IgnorePolicy) (
 	}, true
 }
 
-// parseIgnoreEntry reports ok only for a line whose second field is the
-// expiration date. An entry carries since= when it has already been renewed.
+// parseIgnoreEntry follows Nancy's comment and until= parsing. since= is
+// metadata in the comment and does not affect the exclusion.
 func parseIgnoreEntry(line string) (ignoreEntry, bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 2 || !strings.HasPrefix(fields[1], untilPrefix) {
+	content, comment, _ := strings.Cut(line, "#")
+	identifier, until, hasUntil := strings.Cut(content, untilPrefix)
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
 		return ignoreEntry{}, false
+	}
+	until = strings.TrimSpace(until)
+	if hasUntil {
+		if _, err := time.Parse(dateLayout, until); err != nil {
+			return ignoreEntry{}, false
+		}
 	}
 
 	entry := ignoreEntry{
-		cve:   fields[0],
-		until: strings.TrimPrefix(fields[1], untilPrefix),
+		cve:   identifier,
+		until: until,
 	}
-	for _, field := range fields[2:] {
+	for field := range strings.FieldsSeq(comment) {
 		if strings.HasPrefix(field, sincePrefix) {
 			entry.since = strings.TrimPrefix(field, sincePrefix)
 			break
@@ -197,16 +293,9 @@ func generateNancyIgnoreEntry(v Vulnerability, p VulnerablePackage, since string
 }
 
 func isExpired(date string) bool {
-	today := time.Now()
-	expiryDate, error := time.Parse(dateLayout, date)
-
-	if error != nil {
-		return true
-	}
-
-	if today.After(expiryDate) {
-		return true
-	} else {
+	if date == "" {
 		return false
 	}
+	expiryDate, err := time.Parse(dateLayout, date)
+	return err == nil && !expiryDate.After(time.Now())
 }
